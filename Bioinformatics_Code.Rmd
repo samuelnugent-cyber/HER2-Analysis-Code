@@ -1,0 +1,592 @@
+---
+title: "Bioinformatics_Code"
+output: html_document
+date: "2025-12-19"
+---
+
+```{r, echo=FALSE, include=FALSE}
+library(dplyr)
+library(tidyverse)
+library(DESeq2)
+library(clusterProfiler) #these are the packages used for the analysis
+library(enrichplot)
+library(org.Hs.eg.db)
+library(ReactomePA)
+library(pathview)
+library(pheatmap)
+library(survival)
+library(survminer)
+library(glmnet)
+```
+
+```{r,echo=FALSE, include=FALSE}
+folder_name = "brca_tcga_pan_can_atlas_2018.tar.gz"
+
+folder = paste(folder_name, sep = "/")
+
+untar(folder) #code untar the folder with several datasets
+
+# Go to new path
+
+new_dir = paste(getwd(),"brca_tcga_pan_can_atlas_2018.tar.gz", sep = "/" ) #new working directory 
+
+
+```
+
+```{r,echo=FALSE, include=FALSE}
+data_patient  = read.delim("brca_tcga_pan_can_atlas_2018/data_clinical_patient.txt",header=TRUE,skip=4)  #patient information
+
+```
+
+```{r,echo=FALSE, include=FALSE}
+data_patient <- data_patient %>% dplyr::select(-WEIGHT)
+```
+
+```{r echo=FALSE, include=TRUE}
+#| label: fig-plotAgediag
+#| fig-cap: "Age at Diagnosis"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 5
+col_age = which(colnames(data_patient)=='AGE')
+
+
+hist(as.numeric(data_patient[,col_age]), main = "Histogram of Age at Diagnosis", breaks = 50, xlab = "Age at Diagnosis")
+
+#code here is to build a histogram of the patients age
+```
+
+```{r,echo=FALSE}
+#| label: fig-plotTumourstage
+#| fig-cap: "Tumours Stage"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 5
+col_stage = which(colnames(data_patient) == "AJCC_PATHOLOGIC_TUMOR_STAGE")
+
+# For simplicity remove the A,B, C, subcategories.
+
+stage = data_patient[,col_stage]
+
+# remove A
+#plotting the stages of cancer patients are in
+stage = gsub("I[^VI]", "I", stage)
+
+stage = gsub("V[^\\s]", "V", stage)
+
+barplot(table(as.factor(stage)), las = 2, cex.names = 1 )
+
+
+```
+
+```{r,echo=FALSE}
+#| label: fig-plotsurvivalstatus
+#| fig-cap: "Survival Status"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 5
+
+col_OS = which(colnames(data_patient) == "OS_STATUS")
+
+barplot(
+  table(data_patient[, col_OS]),
+  main = "Distribution of Survival Status",
+  ylab = "Count",
+  xlab = "OS Status",
+  las = 2
+  
+)#code here is to build a histogram of the survival status
+
+```
+
+```{r,echo=FALSE}
+#| label: fig-plotsurvivaltime
+#| fig-cap: "Survival Time (Months)"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 5
+col_OS_T = which(colnames(data_patient) == "OS_MONTHS")
+
+hist(
+  as.numeric(data_patient[, col_OS_T]),
+  breaks = 50,
+  main = "Histogram of Overall Survival (Months)",
+  xlab = "Survival [Months]"
+  
+)
+#code here is to build a histogram of the overal survival months 
+```
+
+```{r,echo=FALSE}
+#| label: fig-plotsubtype
+#| fig-cap: "Subtype"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+
+col_ST <- which(colnames(data_patient) == "SUBTYPE")
+
+subtypes <- data_patient[, col_ST]
+
+ggplot(data_patient, aes(x = subtypes)) +
+  geom_bar(fill = "grey") +
+  geom_text(stat = "count", aes(label = after_stat(count)), hjust = -0.2) +
+  labs(title = "Frequency of Each SUBTYPE", x = "Subtype", y = "Count") +
+  coord_flip() +
+  theme_bw(base_size = 10)
+
+```
+
+```{r,echo=FALSE, include=FALSE}
+
+data_rna = read.delim("brca_tcga_pan_can_atlas_2018/data_mrna_seq_v2_rsem.txt",header=TRUE)
+#patient rna data
+```
+
+```{r,echo=FALSE, include=FALSE}
+
+data_cna = read.delim("brca_tcga_pan_can_atlas_2018/data_cna.txt",header = TRUE)
+
+#patient cna data
+```
+
+```{r, echo=FALSE,include=FALSE}
+
+assay_cna <- round(as.matrix(data_cna[ , -(1:2)])) #assay for metadata of cna
+rownames(assay_cna) <- make.unique(data_cna[,1])
+
+cna_ids <- substr(gsub("\\.", "-", colnames(assay_cna)), 1, 12)
+row_erbb2 <- which(rownames(assay_cna) == "ERBB2") #extract the erbb2
+
+metadata_erbb2 <- data.frame(ERBB2_Amplified = as.numeric(assay_cna[row_erbb2, ] > 0))
+rownames(metadata_erbb2) <- cna_ids
+
+rna_mat <- data_rna[, grep("^TCGA", colnames(data_rna))]
+rownames(rna_mat) <- make.unique(ifelse(data_rna[,1] == "" | is.na(data_rna[,1]), "UNKNOWN", data_rna[,1])) #AI debugging
+rna_mat <- round(as.matrix(rna_mat)) #line up ids and ensure they are in the same format
+colnames(rna_mat) <- gsub("\\.", "-", colnames(rna_mat))
+rna_ids <- substr(colnames(rna_mat), 1, 12)
+common_ids <- intersect(rna_ids, rownames(metadata_erbb2))
+rna_mat_final <- rna_mat[, rna_ids %in% common_ids]
+final_ids <- substr(colnames(rna_mat_final), 1, 12)
+meta_sub <- metadata_erbb2[match(final_ids, rownames(metadata_erbb2)), , drop = FALSE]
+rownames(meta_sub) <- colnames(rna_mat_final) 
+rna_mat_final[is.na(rna_mat_final) | rna_mat_final < 0] <- 0 
+smallestGroupSize = 3 
+keep = rowSums(rna_mat_final >= 10) >= smallestGroupSize
+rna_mat_final <- rna_mat_final[keep,]
+```
+
+```{r,echo=FALSE, include=FALSE}
+meta_ids <- substr(rownames(meta_sub), 1, 12)
+rna_ids  <- substr(colnames(rna_mat_final), 1, 12)
+patient_ids <- substr(data_patient$PATIENT_ID, 1, 12)
+common_ids <- Reduce(intersect, list(meta_ids, rna_ids, patient_ids))
+meta_sub <- meta_sub[meta_ids %in% common_ids, , drop = FALSE]
+rownames(meta_sub) <- substr(rownames(meta_sub), 1, 12) 
+
+rna_keep <- rna_ids %in% common_ids
+rna_mat_final <- rna_mat_final[, rna_keep, drop = FALSE]
+colnames(rna_mat_final) <- substr(colnames(rna_mat_final), 1, 12)
+data_patient <- data_patient[patient_ids %in% common_ids, , drop = FALSE]
+rownames(data_patient) <- substr(data_patient$PATIENT_ID, 1, 12)
+
+```
+
+```{r,echo=FALSE}
+#| label: fig-plotamp
+#| fig-cap: "Tumour Stage Amplification"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+
+plot_df <- data.frame(
+  Stage = data_patient$AJCC_PATHOLOGIC_TUMOR_STAGE,
+  ERBB2_Amplified = factor(meta_sub$ERBB2_Amplified, levels = c(0,1), labels = c("Not Amplified", "Amplified"))
+)
+
+plot_df$Stage <- gsub("A|B|C", "", plot_df$Stage)
+plot_df$Stage <- trimws(plot_df$Stage)
+plot_df$Stage <- factor(plot_df$Stage, levels = sort(unique(plot_df$Stage))) #AI for debugging
+
+rownames(plot_df) <- rownames(meta_sub)  
+
+
+
+ggplot(plot_df, aes(x = Stage, fill = ERBB2_Amplified)) +
+  geom_bar(position = "dodge") +
+  labs(title = "Tumor Stage compared with HER2 Amplification",
+       x = "Tumor Stage",
+       y = "Count",
+       fill = "HER2 Status") +
+  theme_minimal(base_size = 14)
+```
+
+```{r,echo=FALSE, include=FALSE}
+dds <- DESeqDataSetFromMatrix(
+    countData = rna_mat_final,
+    colData   = meta_sub,
+    design    = ~ ERBB2_Amplified #differential expression analysis
+)
+
+dds <- DESeq(dds)
+
+```
+
+```{r,echo=FALSE, include=FALSE}
+resultsNames(dds) # lists the coefficients
+
+```
+
+```{r,echo=FALSE}
+
+res = results(dds)
+
+res[order(res$padj)[1:10],] #extracting the 10 most significant
+
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+vsd = vst(dds)
+```
+
+```{r,echo=FALSE,include=FALSE}
+
+res <-na.omit(res)
+
+res_sig = res[res$padj<0.05,]
+
+# separate into over and under expressed using log2foldchange
+DE_over = rownames(res_sig[res_sig$log2FoldChange>0,])
+DE_under = rownames(res_sig[res_sig$log2FoldChange<0,])
+
+go_results_over = enrichGO(
+  gene          = DE_over,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "SYMBOL",  
+  ont           = "BP", 
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05
+)
+
+# print and plot results
+print(head(go_results_over))
+
+```
+
+```{r,echo=FALSE}
+#| label: fig-ontoverexp
+#| fig-height: 5
+#| fig-width: 10
+#| fig-cap: "Gene Ontology Enrichment- Over Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+dotplot(go_results_over, showCategory=10) + ggtitle("Gene Ontology Enrichment Over Expressed")
+#plotting of over expressed genes using org data of human genotypes
+```
+
+```{r,echo=FALSE,include=FALSE}
+go_results_under = enrichGO(
+  gene          = DE_under,
+  OrgDb         = org.Hs.eg.db,
+  keyType       = "SYMBOL",  
+  ont           = "BP", 
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05
+)
+
+# print and plot results
+print(head(go_results_under))
+
+```
+
+```{r,echo=FALSE}
+#| label: fig-ontunderexp
+#| fig-height: 5
+#| fig-width: 10
+#| fig-cap: "Gene Ontology Enrichment- Over Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+
+dotplot(go_results_under, showCategory=10) + ggtitle("Gene Ontology Enrichment Under Expressed")
+#plotting of under expressed genes using org data of human genotypes
+```
+
+```{r,echo=FALSE, include=FALSE}
+gene_entrez_over <- bitr(
+  DE_over,
+  fromType = "SYMBOL",
+  toType   = "ENTREZID",
+  OrgDb    = org.Hs.eg.db
+)
+
+```
+
+```{r,echo=FALSE, include=FALSE}
+gene_entrez_under <- bitr(
+  DE_under,
+  fromType = "SYMBOL",
+  toType   = "ENTREZID",
+  OrgDb    = org.Hs.eg.db
+)
+```
+
+```{r,echo=FALSE,include=FALSE}
+kegg_results_over =  enrichKEGG(
+  gene          = gene_entrez_over[,2],
+  organism      = "human",   
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05
+)
+
+kegg_results_under =  enrichKEGG(
+  gene          = gene_entrez_under[,2],
+  organism      = "human",   
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05
+)
+
+print(head(kegg_results_over))
+```
+
+```{r,echo=FALSE}
+#| label: fig-keggoverexp
+#| fig-cap: "KEGG Enrichment- Over Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+dotplot(kegg_results_over, showCategory=10) + ggtitle("Kegg Pathway Enrichment Over Expressed")
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+print(head(kegg_results_under))
+
+```
+
+```{r,echo=FALSE}
+#| label: fig-kegguderexp
+#| fig-cap: "KEGG Enrichment- Under Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+dotplot(kegg_results_under, showCategory=10) + ggtitle("Kegg Pathway Enrichment Under Expressed")
+```
+
+```{r,echo=FALSE,include=FALSE}
+reactome_results_over =  enrichPathway(
+  gene          = gene_entrez_over[,2],
+  organism      = "human",   
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05,
+)
+
+reactome_results_under =  enrichPathway(
+  gene          = gene_entrez_under[,2],
+  organism      = "human",   
+  pAdjustMethod = "BH",
+  pvalueCutoff  = 0.05,
+  qvalueCutoff  = 0.05,
+)
+
+
+print(head(reactome_results_over))
+```
+
+```{r,echo=FALSE}
+#| label: fig-reactomeoverexp
+#| fig-cap: "Reactome Enrichment- Over Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+dotplot(reactome_results_over, showCategory=10) + ggtitle("Reactome Pathway Enrichment Over Expressed")
+```
+
+```{r,echo=FALSE}
+#| label: fig-reactomeunderexp
+#| fig-cap: "Reactome Enrichment- Under Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+dotplot(reactome_results_under, showCategory=10) + ggtitle("Reactome Pathway Enrichment Under Expressed")
+```
+
+```{r,echo=FALSE,include=FALSE}
+#| label: fig-keggpathclusterover
+#| fig-cap: "KEGG Pathway Cluster- Over Expressed"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+kegg_results_over_pw = pairwise_termsim(kegg_results_over)
+treeplot(kegg_results_over_pw)+ ggtitle("KEGG Enrichment Over Expressed")
+```
+
+```{r,echo=FALSE,include=FALSE}
+kegg_results_under_pw = pairwise_termsim(kegg_results_under)
+treeplot(kegg_results_under_pw)+ ggtitle("KEGG Enrichment Under Expressed")
+```
+
+```{r,echo=FALSE, include=FALSE}
+#| label: fig-reactomepathclusterover
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+#| fig-cap: "Reactome Pathway Cluster- Over Expressed"
+reactome_results_over_pw = pairwise_termsim(reactome_results_over)
+treeplot(reactome_results_over_pw)+ ggtitle("Reactome Enrichment Over Expressed")
+```
+
+```{r,echo=FALSE, include=FALSE}
+reactome_results_under_pw = pairwise_termsim(reactome_results_under)
+treeplot(reactome_results_under_pw)+ ggtitle("Reactome Enrichment Under Expressed")
+```
+
+```{r,echo=FALSE}
+#| label: fig-pca
+#| fig-cap: "PCA plot of HER2"
+#| fig-align: center
+#| fig-pos: "H"
+
+colData(vsd)$ERBB2_Amplified <- factor(
+  colData(vsd)$ERBB2_Amplified,
+  levels = c(0, 1),
+  labels = c("Not Amplified", "Amplified")
+)
+
+
+plotPCA(vsd, intgroup=c("ERBB2_Amplified")) #pca plot comparing amplified and not amplified
+```
+
+```{r,echo=FALSE,include=FALSE}
+ 
+colnames(vsd) <- substr(colnames(vsd), 1, 12)
+
+meta_sub <- meta_sub[colnames(vsd), , drop = FALSE]
+
+top_DE <- order(res$padj)
+vsd_DE <- assay(vsd)[top_DE[1:20], ]
+
+annotation_col <- data.frame(
+    ERBB2_Amplified = factor(meta_sub$ERBB2_Amplified)
+)
+rownames(annotation_col) <- colnames(vsd)
+
+
+good_rows <- apply(vsd_DE, 1, function(x) sd(x, na.rm=TRUE) > 0 ) ## AI debugging
+vsd_DE2 <- vsd_DE[good_rows, ]
+
+
+vsd_DE2 <- vsd_DE2[apply(vsd_DE2, 1, function(x) all(is.finite(x))), ] #extracts the 20 most differentially expressed genes
+
+
+```
+
+```{r,echo=FALSE,include=TRUE}
+#| label: fig-heatmap
+#| fig-cap: "Heat-Map HER2 Amplification vs Top 20 Associated Genes"
+#| fig-align: center
+#| fig-pos: "H"
+#| fig-height: 5
+#| fig-width: 10
+pheatmap(
+  vsd_DE2,
+  cluster_rows = TRUE,
+  cluster_cols = TRUE,
+  scale = "row",
+  show_colnames = FALSE,
+  show_rownames = TRUE,
+  annotation_col = annotation_col
+)
+```
+
+```{r,echo=FALSE,include=FALSE}
+
+
+samples <- substr(colnames(vsd_DE), 1, 12)
+patient_ids <- substr(data_patient$PATIENT_ID, 1, 12)
+os_status_all <- ifelse(data_patient$OS_STATUS == "1:DECEASED",1,0)
+os_time_all <- as.numeric(data_patient$OS_MONTHS)
+idx <- match(samples, patient_ids) #aligns the samples with patient ids
+os_time   <- os_time_all[idx]
+os_status <- os_status_all[idx]
+valid <- complete.cases(os_time, os_status) & os_time > 0 #only includes valid cases
+
+
+sum(valid)
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+y <- Surv(os_time[valid], os_status[valid])
+
+x <- vsd_DE[, samples[valid], drop = FALSE]
+x <- t(as.matrix(x))
+
+set.seed(123) #Set seed to keep the output values the same each time of running the model
+fit_cv <- cv.glmnet(x = x,y = y,family = "cox",alpha = 1, nfolds=10) #alpha =1 sets the model so lasso which provides a variable selection
+
+fit_cv$lambda.min
+fit_cv$lambda.1se
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+final_lasso <- glmnet(x = x,y = y,family = "cox",alpha = 1,lambda = fit_cv$lambda.min)
+
+coef(final_lasso) #can then use the lambda found during cross validation to model the data and no variables where selected
+
+```
+
+```{r}
+plot(fit_cv)
+```
+
+```{r,echo=FALSE, include=FALSE}
+set.seed(123)
+
+fit_cv <- cv.glmnet(x = x,y = y,family = "cox",alpha = 0,nfolds = 10)       
+#Ridge regression uses alpha=0 nfolds = 10
+
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+fit_cv$lambda.min   #lambda with minimum CV error
+fit_cv$lambda.1se   #stricter lambda (1-SE rule)
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+coef_1se <- coef(fit_cv, s = "lambda.1se")
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+risk_score <- predict(fit_cv,newx = x,s = "lambda.min",type = "link")
+
+```
+
+```{r,echo=FALSE,include=FALSE}
+risk_group <- ifelse(risk_score > median(risk_score), "High risk", "Low risk")
+fit_km <- survfit(y ~ risk_group) #kaplan meier plot
+ggsurvplot(fit_km,data = data.frame(y, risk_group),pval = TRUE)
+
+```
